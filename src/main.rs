@@ -55,13 +55,12 @@ fn sync_repository() -> Result<()> {
         .find_remote("gitup")
         .context("Repository does not appear to have the remote configured.")?;
 
-    // Save the current branch name (if any) to restore later.
     let original_branch = repo
         .head()
         .ok()
         .and_then(|h| h.shorthand().map(str::to_string));
 
-    // Ensure a local "gitup" branch exists (create off current HEAD if needed) and check it out.
+    // Ensure a local "gitup" branch exists
     ensure_branch(&repo, "gitup")?;
     checkout_branch(&repo, "gitup")?;
 
@@ -86,19 +85,23 @@ fn sync_repository() -> Result<()> {
     commit_if_needed(&repo)?;
 
     // Push to remote.
+    // NB: We only check the remote exists, not necessairily its the one we made in Init...
     let mut push_opts = PushOptions::new();
     remote
         .push(&["refs/heads/gitup:refs/heads/gitup"], Some(&mut push_opts))
         .context("Failed to push to gitup remote")?;
+    println!("Pushing gitup branch...");
 
-    // Switch back to original branch if it existed.
+    // Ain't okay, I got no way to (Switchback)
     if let Some(branch) = original_branch {
         checkout_branch(&repo, &branch)?;
+        println!("Switched back to {branch}");
     }
 
     Ok(())
 }
 
+// MARK: LLM generated
 fn ensure_branch(repo: &Repository, name: &str) -> Result<()> {
     if repo.find_branch(name, BranchType::Local).is_ok() {
         return Ok(());
@@ -111,6 +114,8 @@ fn ensure_branch(repo: &Repository, name: &str) -> Result<()> {
         .context("Failed to locate commit for HEAD")?;
     repo.branch(name, &commit, false)
         .context("Failed to create gitup branch")?;
+
+    println!("'gitup' branch didn't exist, created it.");
     Ok(())
 }
 
@@ -153,6 +158,7 @@ fn fast_forward_if_needed(
 fn commit_if_needed(repo: &Repository) -> Result<()> {
     let mut index = repo.index()?;
     if index.is_empty() {
+        println!("Didn't need to sync anything, looks up to date.");
         return Ok(());
     }
 
@@ -188,6 +194,7 @@ fn commit_if_needed(repo: &Repository) -> Result<()> {
 
     Ok(())
 }
+// MARK: -
 
 fn init_repository() -> Result<()> {
     // get repository name.
@@ -208,7 +215,7 @@ fn init_repository() -> Result<()> {
         let remote_url = gitup_repo_path
             .to_str()
             .context("gitup repository path is not valid UTF-8")?;
-        repo.remote("gitup", &remote_url)
+        repo.remote("gitup", remote_url)
             .context("Failed to create gitup remote")?;
         println!("Created remote 'gitup' at {remote_url}");
     }
@@ -223,6 +230,8 @@ fn main() -> Result<()> {
         Commands::Init => init_repository()?,
         Commands::Sync => sync_repository()?,
     }
+
+    println!("Done!");
 
     Ok(())
 }
