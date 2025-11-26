@@ -2,6 +2,8 @@ use anyhow::Context;
 use anyhow::Result;
 use chrono::Local;
 use clap::{Parser, Subcommand};
+use git2::StashFlags;
+use git2::StatusOptions;
 use git2::{
     AnnotatedCommit, BranchType, IndexAddOption, ObjectType, PushOptions, Repository,
     build::CheckoutBuilder,
@@ -46,35 +48,64 @@ fn data_root() -> Result<PathBuf> {
         .context("Neither XDG_DATA_DIR nor HOME is set")
 }
 
+fn has_uncommitted_changes(repo: &Repository) -> Result<bool> {
+    let mut opts = StatusOptions::new();
+    // opts.include_untracked(true)
+    //     .recurse_untracked_dirs(true);
+
+    let statuses = repo.statuses(Some(&mut opts))?;
+    Ok(!statuses.is_empty())
+}
+
 fn sync_repository() -> Result<()> {
-    let (repo, repo_name) = get_repo_details()?;
+    let (mut repo, repo_name) = get_repo_details()?;
 
     let gitup_repo_path = data_root()?.join("gitup").join(&repo_name);
     Repository::open(&gitup_repo_path).context("Remote repository doesn't exist")?;
-    let mut remote = repo
-        .find_remote("gitup")
-        .context("Repository does not appear to have the remote configured.")?;
+    {
+        // Check if we have the remote earlier.
+        repo
+            .find_remote("gitup")
+            .context("Repository does not appear to have the remote configured.")?;
+    }
+
 
     let original_branch = repo
         .head()
         .ok()
         .and_then(|h| h.shorthand().map(str::to_string));
 
+    let mut created_stash = false;
+    if has_uncommitted_changes(&repo)? {
+        println!("You have uncommited changes, stashing them...");
+        let sig = repo.signature()?;
+        repo.stash_save(&sig, "gitup autosync", Some(StashFlags::INCLUDE_UNTRACKED))?;
+        created_stash = true;
+    }
+
     // Ensure a local "gitup" branch exists
     ensure_branch(&repo, "gitup")?;
     checkout_branch(&repo, "gitup")?;
 
     // Fetch updates from remote.
-    remote
+    repo
+        .find_remote("gitup")
+        .expect("Remote disappeared since we last checked.")
+        // We already checked earlier. This could be a TOCTOU, but man, it's pretty tight.
         .fetch(&["gitup"], None, None)
         .context("Failed to fetch from gitup remote")?;
 
     if let Ok(fetch_head) = repo.find_reference("FETCH_HEAD") {
         let annotated = repo.reference_to_annotated_commit(&fetch_head)?;
+        // NB: This seems to not work if it's init'd but it does exist in the bare repo already.
+        // Need some way to check this...
         fast_forward_if_needed(&repo, "gitup", &annotated)?;
     }
 
     // Stage all changes.
+    if created_stash {
+        repo.stash_apply(0, None)?;
+    }
     {
         let mut index = repo.index()?;
         index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
@@ -87,7 +118,9 @@ fn sync_repository() -> Result<()> {
     // Push to remote.
     // NB: We only check the remote exists, not necessairily its the one we made in Init...
     let mut push_opts = PushOptions::new();
-    remote
+    repo
+        .find_remote("gitup")
+        .expect("Remote disappeared since we last checked.")
         .push(&["refs/heads/gitup:refs/heads/gitup"], Some(&mut push_opts))
         .context("Failed to push to gitup remote")?;
     println!("Pushing gitup branch...");
@@ -96,6 +129,11 @@ fn sync_repository() -> Result<()> {
     if let Some(branch) = original_branch {
         checkout_branch(&repo, &branch)?;
         println!("Switched back to {branch}");
+    }
+
+    if created_stash {
+        repo.stash_apply(0, None)?;
+        repo.stash_drop(0)?;
     }
 
     Ok(())
