@@ -1,0 +1,11 @@
+[package]
+name = "git-up"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.100"
+clap = { version = "4.5.53", features = ["derive"] }
+gethostname = "1.1.0"
+git2 = { version = "0.20.2", default-features = false, features = [] }
+chrono = { version = "0.4.38", default-features = false, features = ["clock"] }
